@@ -4,18 +4,21 @@
 Muse adalah merek milik Meta. Proyek ini bukan produk Meta dan
 tidak didukung oleh Meta.
 
-MultiSlot membuka [muse.ai](https://muse.ai) di 10 profil
-WebView Android yang terpisah, sehingga tiap slot menyimpan sesi
+MultiSlot membuka [muse.ai](https://muse.ai) di profil
+WebView Android yang terpisah, tanpa batas jumlah slot
+(tombol **+** untuk menambah akun, 50+ bisa), sehingga tiap slot menyimpan sesi
 loginnya sendiri. Login dilakukan manual oleh pengguna langsung di
 halaman resmi Muse/Meta.
 
 ## Fitur
 
-- 10 slot dengan sesi login terisolasi (AndroidX WebKit
-  Multi-Profile)
+- Slot tanpa batas jumlah (50+ bisa) dengan sesi login
+  terisolasi (AndroidX WebKit Multi-Profile); tombol **+**
+  di bar atas / ujung bar slot untuk menambah akun
 - Ganti nama, warna, catatan, dan urutan slot (tekan lama tombol
   slot)
-- Hapus data satu slot tanpa memengaruhi slot lain
+- Hapus data satu slot, atau hapus slot permanen, tanpa
+  memengaruhi slot lain
 - Kunci aplikasi opsional (PIN 4–6 digit + biometrik, default mati)
 - Upload file, serta izin kamera/mikrofon hanya saat halaman Muse
   memintanya
@@ -48,7 +51,7 @@ Lihat [PRIVACY.md](PRIVACY.md) untuk kebijakan privasi.
 ## Unduh
 
 APK resmi ada di halaman **Releases** repo ini:
-`multislot-muse-unofficial-v1.1.apk`
+`multislot-muse-unofficial-v1.2.apk`
 
 ## Bangun dari sumber
 

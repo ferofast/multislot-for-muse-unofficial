@@ -45,7 +45,7 @@ import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
 /**
- * MultiSlot for Muse — Unofficial (public v1.1): 10 isolated WebView profile slots, each
+ * MultiSlot for Muse — Unofficial (public v1.2): unlimited isolated WebView profile slots, each
  * holding a manual muse.ai login.
  *
  * Hard limits (blueprint + bosku's decisions, 22 Des 2026):
@@ -65,11 +65,12 @@ class MainActivity : Activity() {
         var webView: WebView? = null
     )
 
-    // 10 slots, profiles slot-a .. slot-j. slot-a/slot-b are the same
-    // profiles as the spike, so those two logins carry over.
-    private val slots: MutableList<Slot> = (0 until 10).map { i ->
-        Slot("Slot ${'A' + i}", "slot-${'a' + i}", i % PALETTE.size)
-    }.toMutableList()
+    // Dynamic slots, no app-imposed cap (50+ supported; practical
+    // limit is phone storage/RAM). First run / upgrade from v1.1
+    // migrates the original 10 profiles slot-a .. slot-j so every
+    // existing login carries over; added slots are slot-11, slot-12,
+    // ... with numbers never reused.
+    private val slots: MutableList<Slot> = mutableListOf()
 
     private var activeIndex = 0
     private var multiProfileSupported = false
@@ -143,33 +144,77 @@ class MainActivity : Activity() {
     private fun publicPrefs() = getSharedPreferences("public_release", MODE_PRIVATE)
 
     private fun loadSlotConfig() {
-        // Names: same store/keys as the spike (slot_names / profileName).
         val names = namePrefs()
         val meta = metaPrefs()
-        slots.forEach { slot ->
-            names.getString(slot.profileName, null)?.let { slot.name = it }
-            slot.colorIndex = meta.getInt("color_${slot.profileName}", slot.colorIndex)
-                .coerceIn(0, PALETTE.lastIndex)
-            slot.note = meta.getString("note_${slot.profileName}", "") ?: ""
+        // Persisted profile list is the source of truth from v1.2 on.
+        var profiles = meta.getString("profiles", null)
+            ?.split(",")?.map { it.trim() }
+            ?.filter { it.matches(Regex("slot-[a-z0-9-]+")) }
+            ?.distinct()
+            .orEmpty()
+        if (profiles.isEmpty()) {
+            // Fresh install or upgrade from <=v1.1: original 10 slots,
+            // honouring any saved order from the old version.
+            val legacy = (0 until 10).map { "slot-${'a' + it}" }
+            val savedOrder = meta.getString("order", null)
+                ?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }
+            profiles = if (savedOrder != null &&
+                savedOrder.toSet() == legacy.toSet() &&
+                savedOrder.size == legacy.size
+            ) savedOrder else legacy
+            meta.edit().putString("profiles", profiles.joinToString(","))
+                .putInt("next_slot_number", 11).apply()
         }
-        // Saved order, validated to contain every profile exactly once.
-        val savedOrder = meta.getString("order", null)
-            ?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }
-        if (savedOrder != null && savedOrder.size == slots.size &&
-            savedOrder.toSet() == slots.map { it.profileName }.toSet()
-        ) {
-            val byProfile = slots.associateBy { it.profileName }
-            val reordered = savedOrder.mapNotNull { byProfile[it] }
-            slots.clear()
-            slots.addAll(reordered)
+        slots.clear()
+        profiles.forEachIndexed { i, profile ->
+            val defaultName = when {
+                profile.length == 6 && profile[5] in 'a'..'j' ->
+                    "Slot ${profile[5].uppercaseChar()}"
+                else -> "Slot ${profile.removePrefix("slot-")}"
+            }
+            slots.add(
+                Slot(
+                    name = names.getString(profile, null) ?: defaultName,
+                    profileName = profile,
+                    colorIndex = meta.getInt("color_$profile", i % PALETTE.size)
+                        .coerceIn(0, PALETTE.lastIndex),
+                    note = meta.getString("note_$profile", "") ?: ""
+                )
+            )
         }
+        if (slots.isEmpty()) {
+            slots.add(Slot("Slot A", "slot-a", 0))
+            saveProfiles()
+        }
+        activeIndex = activeIndex.coerceIn(0, slots.lastIndex)
     }
 
-    private fun saveOrder() {
+    private fun saveProfiles() {
         metaPrefs().edit()
+            .putString("profiles", slots.joinToString(",") { it.profileName })
             .putString("order", slots.joinToString(",") { it.profileName })
             .apply()
     }
+
+    /** Add a brand-new isolated slot and switch to it. No cap. */
+    private fun addSlot() {
+        if (!multiProfileSupported) {
+            toast("Multi-profile tidak didukung di HP ini")
+            return
+        }
+        val meta = metaPrefs()
+        var n = meta.getInt("next_slot_number", 11).coerceAtLeast(11)
+        while (slots.any { it.profileName == "slot-$n" }) n++
+        val slot = Slot("Slot $n", "slot-$n", slots.size % PALETTE.size)
+        slots.add(slot)
+        meta.edit().putInt("next_slot_number", n + 1).apply()
+        namePrefs().edit().putString(slot.profileName, slot.name).apply()
+        saveProfiles()
+        switchSlot(slots.lastIndex, force = true)
+        toast("${slot.name} ditambah — total ${slots.size} slot. Silakan login.")
+    }
+
+    private fun saveOrder() = saveProfiles()
 
     // ---------- lifecycle / UI ----------
 
@@ -201,6 +246,13 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         topBar.addView(activeLabel)
+        topBar.addView(Button(this).apply {
+            text = "+"
+            textSize = 20f
+            isAllCaps = false
+            contentDescription = "Tambah akun / slot"
+            setOnClickListener { addSlot() }
+        })
         topBar.addView(Button(this).apply {
             text = "Pengaturan"
             isAllCaps = false
@@ -265,7 +317,7 @@ class MainActivity : Activity() {
     private fun disclaimerText(): String =
         "Aplikasi ini TIDAK RESMI dan tidak berafiliasi dengan Meta. " +
             "Muse adalah merek milik Meta.\n\n" +
-            "Aplikasi ini hanya membuka muse.ai di 10 profil WebView " +
+            "Aplikasi ini hanya membuka muse.ai di profil WebView " +
             "terpisah. Login dilakukan manual oleh Anda langsung di " +
             "halaman resmi Muse/Meta. Aplikasi tidak mengumpulkan, " +
             "menyimpan, atau mengirim password Anda ke pembuat aplikasi, " +
@@ -351,6 +403,19 @@ class MainActivity : Activity() {
             }
             slotRow.addView(btn)
         }
+        slotRow.addView(Button(this).apply {
+            text = "+ Tambah"
+            isAllCaps = false
+            minWidth = 240
+            setTextColor(Color.WHITE)
+            setTypeface(typeface, Typeface.BOLD)
+            background = roundedBackground(Color.rgb(46, 125, 50))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = 12 }
+            setOnClickListener { addSlot() }
+        })
         // Keep the active slot visible in the scrolling bar.
         slotScroll.post {
             val child = slotRow.getChildAt(activeIndex)
@@ -361,7 +426,7 @@ class MainActivity : Activity() {
     private fun updateActiveUi() {
         val slot = activeSlot()
         val color = PALETTE[slot.colorIndex].second
-        activeLabel.text = slot.name
+        activeLabel.text = "${slot.name}  (${activeIndex + 1}/${slots.size})"
         activeDot.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(color)
@@ -416,12 +481,23 @@ class MainActivity : Activity() {
         return wv
     }
 
-    private fun switchSlot(index: Int) {
-        if (!multiProfileSupported || index == activeIndex) return
-        activeWebView()?.apply {
-            onPause()
-            visibility = View.GONE
+    private fun releaseWebView(slot: Slot) {
+        // Session lives in the isolated profile, not the WebView, so
+        // destroying inactive WebViews keeps RAM flat with 50+ slots;
+        // the slot reloads (still logged in) when reopened.
+        slot.webView?.let { wv ->
+            container.removeView(wv)
+            wv.stopLoading()
+            wv.onPause()
+            wv.destroy()
         }
+        slot.webView = null
+    }
+
+    private fun switchSlot(index: Int, force: Boolean = false) {
+        if (!multiProfileSupported) return
+        if (index == activeIndex && !force) return
+        if (index != activeIndex) releaseWebView(activeSlot())
         activeIndex = index
         ensureSlotWebView(index).apply {
             visibility = View.VISIBLE
@@ -438,7 +514,8 @@ class MainActivity : Activity() {
             "Catatan",
             "Geser ke kiri",
             "Geser ke kanan",
-            "Hapus data slot ini"
+            "Hapus data slot ini",
+            "Hapus slot ini (permanen)"
         )
         val builder = AlertDialog.Builder(this)
             .setTitle(slot.name)
@@ -450,6 +527,7 @@ class MainActivity : Activity() {
                     3 -> moveSlot(index, -1)
                     4 -> moveSlot(index, +1)
                     5 -> confirmDeleteSlot(index)
+                    6 -> confirmRemoveSlot(index)
                 }
             }
             .setNegativeButton("Batal", null)
@@ -555,18 +633,51 @@ class MainActivity : Activity() {
 
     private fun deleteSlotData(index: Int) {
         val slot = slots[index]
-        slot.webView?.let { wv ->
-            container.removeView(wv)
-            wv.stopLoading()
-            wv.destroy()
-        }
-        slot.webView = null
+        releaseWebView(slot)
         val deleted = ProfileStore.getInstance().deleteProfile(slot.profileName)
         if (index == activeIndex) {
             ensureSlotWebView(index).visibility = View.VISIBLE
         }
         // Inactive slots stay unloaded until next opened.
         toast("Data ${slot.name} dihapus (profil terhapus: $deleted). Silakan login ulang.")
+    }
+
+    private fun confirmRemoveSlot(index: Int) {
+        if (slots.size <= 1) {
+            toast("Minimal harus ada 1 slot")
+            return
+        }
+        val slot = slots[index]
+        AlertDialog.Builder(this)
+            .setTitle("Hapus ${slot.name} permanen?")
+            .setMessage(
+                "Slot ${slot.name} beserta sesi login dan semua datanya " +
+                    "akan dihapus permanen. Slot lain tidak terpengaruh. " +
+                    "Ini tidak bisa dibatalkan."
+            )
+            .setNegativeButton("Batal", null)
+            .setPositiveButton("Hapus slot") { _, _ -> removeSlot(index) }
+            .show()
+    }
+
+    private fun removeSlot(index: Int) {
+        val slot = slots[index]
+        releaseWebView(slot)
+        if (multiProfileSupported) {
+            ProfileStore.getInstance().deleteProfile(slot.profileName)
+        }
+        namePrefs().edit().remove(slot.profileName).apply()
+        metaPrefs().edit()
+            .remove("color_${slot.profileName}")
+            .remove("note_${slot.profileName}")
+            .apply()
+        slots.removeAt(index)
+        if (activeIndex > index) activeIndex--
+        activeIndex = activeIndex.coerceIn(0, slots.lastIndex)
+        saveProfiles()
+        ensureSlotWebView(activeIndex).visibility = View.VISIBLE
+        updateActiveUi()
+        toast("${slot.name} dihapus — sisa ${slots.size} slot")
     }
 
     // ---------- settings ----------
@@ -605,12 +716,14 @@ class MainActivity : Activity() {
             .setTitle("MultiSlot for Muse — Unofficial")
             .setMessage(
                 "Versi ${appVersionName()}\n\n" +
-                    "10 slot akun Muse dengan sesi login terpisah per slot. " +
+                    "Slot akun Muse tanpa batas jumlah (tombol + untuk " +
+                    "menambah, 50+ bisa), sesi login terpisah per slot. " +
                     "Login manual di muse.ai, koneksi normal HP. " +
                     "Aplikasi tidak resmi, tidak berafiliasi dengan Meta. " +
                     "Lihat Pengaturan > Privasi & disclaimer.\n\n" +
-                    "Tekan lama tombol slot untuk ganti nama, warna, " +
-                    "catatan, urutan, atau hapus data slot."
+                    "Tekan tombol + untuk tambah akun. Tekan lama tombol " +
+                    "slot untuk ganti nama, warna, " +
+                    "catatan, urutan, hapus data, atau hapus slot."
             )
             .setPositiveButton("OK", null)
             .show()
@@ -627,6 +740,7 @@ class MainActivity : Activity() {
                     "MULTI_PROFILE: ${if (multiProfileSupported) "YA" else "TIDAK"}\n" +
                     "WebView: $webViewVersion\n" +
                     "Slot aktif: ${activeSlot().name} (${activeSlot().profileName})\n" +
+                    "Total slot: ${slots.size}\n" +
                     "Kunci aplikasi: ${if (isLockEnabled()) "NYALA" else "MATI"}"
             )
             .setPositiveButton("OK", null)
