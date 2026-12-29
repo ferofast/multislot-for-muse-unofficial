@@ -1,6 +1,6 @@
 # Kebijakan Privasi — MultiSlot for Muse (Unofficial)
 
-Terakhir diperbarui: 22 Desember 2026
+Terakhir diperbarui: 29 Desember 2026
 
 Aplikasi ini tidak resmi dan tidak berafiliasi dengan Meta.
 
@@ -14,7 +14,8 @@ perangkat Anda.
 
 - Sesi login muse.ai per slot, disimpan oleh WebView Android di
   profil terpisah untuk tiap slot.
-- Nama, warna, catatan, dan urutan slot.
+- Nama, warna, catatan, urutan, dan alamat proxy (host:port)
+  tiap slot. Password proxy tidak pernah disimpan.
 - Jika kunci aplikasi diaktifkan: hash PIN tersalt (PBKDF2), bukan
   PIN asli.
 
@@ -25,10 +26,15 @@ meng-uninstall aplikasi. Backup Android dimatikan
 
 ## Jaringan
 
-Aplikasi hanya membuka muse.ai dan domain autentikasi resmi yang
+Aplikasi membuka muse.ai dan domain autentikasi resmi yang
 dibutuhkan alur login (Meta/Facebook/Instagram/Google/Apple/
 Microsoft/captcha). Navigasi ke domain HTTPS lain meminta
-persetujuan Anda dulu; HTTP diblokir. Data yang Anda masukkan di
+persetujuan Anda dulu; HTTP diblokir. Jika Anda mengisi proxy
+per slot, lalu lintas slot itu melewati proxy pilihan Anda.
+Tombol Cek IP menghubungi ipapi.co (cadangan ipify.org) yang
+melihat IP publik Anda untuk menampilkan IP/kota/negara.
+Shortcut shifter.io membuka proxy web pihak ketiga atas pilihan
+Anda — jangan login akun apa pun lewat sana. Data yang Anda masukkan di
 halaman Muse (termasuk password saat login) dikirim langsung ke
 Meta sesuai kebijakan privasi Meta, bukan ke pembuat aplikasi.
 

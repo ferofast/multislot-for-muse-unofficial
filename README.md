@@ -14,7 +14,15 @@ halaman resmi Muse/Meta.
 
 - Slot tanpa batas jumlah (50+ bisa) dengan sesi login
   terisolasi (AndroidX WebKit Multi-Profile); tombol **+**
-  di bar atas / ujung bar slot untuk menambah akun
+  untuk menambah akun
+- Halaman depan Pilih Akun: grid kartu berwarna, kolom cari,
+  tombol **⌂ Depan** untuk kembali dari dalam akun
+- Proxy opsional per slot (HTTP/HTTPS/SOCKS5 milik pengguna
+  sendiri; password proxy tidak disimpan)
+- Tombol **Cek IP** di halaman depan (IP publik + kota/negara
+  via ipapi.co, cadangan ipify.org)
+- Menu ⋮ per slot, termasuk shortcut shifter.io/web-proxy
+  (proxy web pihak ketiga — jangan login akun apa pun lewat sana)
 - Ganti nama, warna, catatan, dan urutan slot (tekan lama tombol
   slot)
 - Hapus data satu slot, atau hapus slot permanen, tanpa
@@ -28,7 +36,8 @@ halaman resmi Muse/Meta.
 - Tidak mengumpulkan, menyimpan, atau mengirim password pengguna
 - Tidak punya server, analitik, atau pelacakan sendiri
 - Tidak menyuntikkan script ke halaman Muse
-- Tidak memakai VPN/proxy dan tidak mengubah fingerprint perangkat
+- Tidak mengubah fingerprint perangkat; proxy hanya yang
+  pengguna isi sendiri per slot
 - Tidak membuat akun otomatis dan tidak mengakali kuota, limit,
   captcha, atau verifikasi Meta
 
@@ -51,7 +60,7 @@ Lihat [PRIVACY.md](PRIVACY.md) untuk kebijakan privasi.
 ## Unduh
 
 APK resmi ada di halaman **Releases** repo ini:
-`multislot-muse-unofficial-v1.2.apk`
+`multislot-muse-unofficial-v1.7.apk`
 
 ## Bangun dari sumber
 

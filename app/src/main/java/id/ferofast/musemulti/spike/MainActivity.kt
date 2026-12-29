@@ -16,7 +16,9 @@ import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.SystemClock
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.util.Base64
 import android.view.Gravity
 import android.view.View
@@ -34,9 +36,12 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.webkit.ProfileStore
+import androidx.webkit.ProxyConfig
+import androidx.webkit.ProxyController
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.security.MessageDigest
@@ -45,12 +50,14 @@ import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
 /**
- * MultiSlot for Muse — Unofficial (public v1.2): unlimited isolated WebView profile slots, each
+ * MultiSlot for Muse — Unofficial (v1.7): unlimited isolated WebView profile slots, each
  * holding a manual muse.ai login.
  *
- * Hard limits (blueprint + bosku's decisions, 22 Des 2026):
+ * Hard limits (blueprint + pengguna's decisions, 22 Des 2026):
  * manual login only, no password storage, no script injection into
- * Muse, normal phone connection only, no automation.
+ * Muse, no automation. Per-slot proxy (user's own):
+ * optional host:port per slot, applied on entering that slot and
+ * cleared on the front page; proxy passwords are never stored.
  * Application id, profile names (slot-a/slot-b first) and the
  * slot_names preferences are unchanged from the spike so existing
  * sessions and slot names carry over on update.
@@ -62,6 +69,7 @@ class MainActivity : Activity() {
         val profileName: String,
         var colorIndex: Int,
         var note: String = "",
+        var proxy: String = "",
         var webView: WebView? = null
     )
 
@@ -83,6 +91,15 @@ class MainActivity : Activity() {
     private lateinit var lockOverlay: LinearLayout
     private lateinit var lockPinInput: EditText
     private lateinit var lockBiometricButton: Button
+    private lateinit var homeOverlay: ScrollView
+    private lateinit var homeGrid: LinearLayout
+    private lateinit var homeCount: TextView
+    private lateinit var homeSearch: EditText
+    private lateinit var ipResult: TextView
+    private var atHome = true
+    // Host pengguna explicitly chose from the slot menu (shifter):
+    // that one navigation skips the unknown-domain dialog.
+    private var menuHostOnce: String? = null
 
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
     private var pendingPermission: PermissionRequest? = null
@@ -178,7 +195,8 @@ class MainActivity : Activity() {
                     profileName = profile,
                     colorIndex = meta.getInt("color_$profile", i % PALETTE.size)
                         .coerceIn(0, PALETTE.lastIndex),
-                    note = meta.getString("note_$profile", "") ?: ""
+                    note = meta.getString("note_$profile", "") ?: "",
+                    proxy = meta.getString("proxy_$profile", "") ?: ""
                 )
             )
         }
@@ -239,6 +257,14 @@ class MainActivity : Activity() {
                 marginEnd = 16
             }
         }
+        topBar.addView(Button(this).apply {
+            text = "⌂ Depan"
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            setTypeface(typeface, Typeface.BOLD)
+            background = roundedBackground(Color.rgb(22, 163, 74), 36f)
+            setOnClickListener { showHome() }
+        })
         topBar.addView(activeDot)
         activeLabel = TextView(this).apply {
             textSize = 18f
@@ -276,6 +302,7 @@ class MainActivity : Activity() {
         actionRow.addView(actionButton("Beranda Muse") { activeWebView()?.loadUrl(HOME_URL) })
         main.addView(actionRow)
 
+
         container = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
@@ -284,6 +311,8 @@ class MainActivity : Activity() {
         main.addView(container)
         root.addView(main)
 
+        homeOverlay = buildHomeOverlay()
+        root.addView(homeOverlay)
         lockOverlay = buildLockOverlay()
         root.addView(lockOverlay)
 
@@ -302,11 +331,10 @@ class MainActivity : Activity() {
                 )
                 .setPositiveButton("OK", null)
                 .show()
-        } else {
-            // Only the first slot loads at startup; the rest are created
-            // lazily on first open (see ensureSlotWebView).
-            ensureSlotWebView(0).visibility = View.VISIBLE
         }
+        // v1.3: front page first. No account WebView loads until the
+        // user taps a slot on the home grid.
+        showHome()
 
         if (isLockEnabled()) {
             showLock()
@@ -321,8 +349,13 @@ class MainActivity : Activity() {
             "terpisah. Login dilakukan manual oleh Anda langsung di " +
             "halaman resmi Muse/Meta. Aplikasi tidak mengumpulkan, " +
             "menyimpan, atau mengirim password Anda ke pembuat aplikasi, " +
-            "tidak punya server sendiri, tidak menyuntikkan script, " +
-            "dan tidak memakai VPN/proxy.\n\n" +
+            "tidak punya server sendiri dan tidak menyuntikkan script. " +
+            "Proxy per slot bersifat opsional dan hanya memakai proxy " +
+            "yang Anda isi sendiri — gunakan proxy milik Anda, jangan " +
+            "proxy publik gratisan. Tombol Cek IP menghubungi layanan " +
+            "ipapi.co/ipify.org untuk menampilkan IP publik Anda. " +
+            "Shortcut shifter.io adalah proxy web pihak ketiga: jangan " +
+            "pernah login akun apa pun lewat sana.\n\n" +
             "Risiko yang tetap ada: Meta dapat meminta verifikasi " +
             "tambahan, membatasi, atau menutup akun sesuai ketentuan " +
             "mereka. Gunakan hanya akun milik Anda sendiri dan patuhi " +
@@ -336,7 +369,7 @@ class MainActivity : Activity() {
             "tanggung jawab pembuat."
 
     private fun maybeShowPublicDisclaimer() {
-        if (publicPrefs().getBoolean("disclaimer_v1_accepted", false)) return
+        if (publicPrefs().getBoolean("disclaimer_v2_accepted", false)) return
         AlertDialog.Builder(this)
             .setTitle("MultiSlot for Muse — Unofficial")
             .setMessage(disclaimerText())
@@ -344,7 +377,7 @@ class MainActivity : Activity() {
             .setNegativeButton("Keluar") { _, _ -> finish() }
             .setPositiveButton("Saya mengerti") { _, _ ->
                 publicPrefs().edit()
-                    .putBoolean("disclaimer_v1_accepted", true).apply()
+                    .putBoolean("disclaimer_v2_accepted", true).apply()
             }
             .show()
     }
@@ -432,6 +465,306 @@ class MainActivity : Activity() {
             setColor(color)
         }
         refreshSlotBar()
+        if (::homeGrid.isInitialized) refreshHomeGrid()
+    }
+
+    // ---------- front page (v1.3) ----------
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun avatarEmoji(slot: Slot): String {
+        val emojis = listOf(
+            "🤖", "🦊", "🐼", "🚀", "🌙", "🔥", "⭐", "🍀",
+            "💎", "🎧", "🦉", "🐯", "🦁", "🐸", "🦄", "🐙",
+            "🌈", "⚡", "🎮", "🏆", "🌸", "🍩", "🎸", "🛸"
+        )
+        // Deterministic per profile: same icon every launch.
+        val h = slot.profileName.fold(0) { acc, c -> acc * 31 + c.code }
+        return emojis[((h % emojis.size) + emojis.size) % emojis.size]
+    }
+
+    private fun showHome() {
+        atHome = true
+        if (::homeOverlay.isInitialized) {
+            refreshHomeGrid()
+            homeOverlay.visibility = View.VISIBLE
+            homeOverlay.bringToFront()
+            if (::lockOverlay.isInitialized && locked) lockOverlay.bringToFront()
+        }
+        // Free the account WebView; session stays in its profile.
+        if (slots.isNotEmpty()) releaseWebView(activeSlot())
+        clearProxy()
+    }
+
+    private fun buildHomeOverlay(): ScrollView {
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(26), dp(20), dp(24))
+        }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val titles = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        titles.addView(TextView(this).apply {
+            text = "MULTISLOT MUSE"
+            textSize = 12f
+            letterSpacing = 0.18f
+            setTextColor(Color.argb(200, 255, 255, 255))
+            setTypeface(typeface, Typeface.BOLD)
+        })
+        titles.addView(TextView(this).apply {
+            text = "Pilih Akun"
+            textSize = 30f
+            setTextColor(Color.WHITE)
+            setTypeface(typeface, Typeface.BOLD)
+        })
+        homeCount = TextView(this).apply {
+            textSize = 14f
+            setTextColor(Color.argb(210, 255, 255, 255))
+        }
+        titles.addView(homeCount)
+        header.addView(titles)
+        header.addView(Button(this).apply {
+            text = "⚙"
+            textSize = 20f
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.argb(40, 255, 255, 255))
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+            setOnClickListener { showSettings() }
+        })
+        content.addView(header)
+
+        homeSearch = EditText(this).apply {
+            hint = "🔍  Cari akun…"
+            setHintTextColor(Color.argb(180, 255, 255, 255))
+            setTextColor(Color.WHITE)
+            setSingleLine(true)
+            setPadding(dp(16), dp(13), dp(16), dp(13))
+            background = roundedBackground(Color.argb(32, 255, 255, 255), dp(18).toFloat())
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(18); bottomMargin = dp(6) }
+            addTextChangedListener(object : TextWatcher {
+                override fun afterTextChanged(e: Editable?) = refreshHomeGrid()
+                override fun beforeTextChanged(a: CharSequence?, b: Int, c: Int, d: Int) {}
+                override fun onTextChanged(a: CharSequence?, b: Int, c: Int, d: Int) {}
+            })
+        }
+        content.addView(homeSearch)
+
+        // IP check (v1.7): front page = direct connection (proxy
+        // cleared), so this shows the phone's own public IP.
+        val ipRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        }
+        ipResult = TextView(this).apply {
+            text = "IP publik: belum dicek"
+            textSize = 13f
+            setTextColor(Color.argb(220, 255, 255, 255))
+            layoutParams = LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+            )
+        }
+        ipRow.addView(ipResult)
+        ipRow.addView(Button(this).apply {
+            text = "🌐 Cek IP"
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            setTypeface(typeface, Typeface.BOLD)
+            background = roundedBackground(Color.rgb(22, 163, 74), dp(18).toFloat())
+            setOnClickListener { checkPublicIp() }
+        })
+        content.addView(ipRow)
+
+        homeGrid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(homeGrid)
+        content.addView(TextView(this).apply {
+            text = "Tekan lama akun buat ganti nama, warna, atau hapus"
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setTextColor(Color.argb(180, 255, 255, 255))
+            setPadding(0, dp(14), 0, 0)
+        })
+
+        return ScrollView(this).apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(
+                    Color.rgb(23, 18, 51),
+                    Color.rgb(43, 22, 96),
+                    Color.rgb(13, 43, 82)
+                )
+            )
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            addView(content)
+        }
+    }
+
+    private fun homeCard(slot: Slot?, index: Int): View {
+        val isAdd = slot == null
+        val color = if (slot != null) PALETTE[slot.colorIndex].second
+            else Color.rgb(22, 163, 74)
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(6), dp(16), dp(6), dp(13))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(22).toFloat()
+                if (isAdd) {
+                    setColor(Color.argb(28, 74, 222, 128))
+                    setStroke(dp(2), Color.argb(220, 74, 222, 128))
+                } else {
+                    setColor(Color.argb(28, 255, 255, 255))
+                    setStroke(dp(1), Color.argb(45, 255, 255, 255))
+                }
+            }
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                .apply { marginEnd = dp(6); marginStart = dp(6) }
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                if (isAdd) addSlot() else switchSlot(index, force = true)
+            }
+            if (!isAdd) setOnLongClickListener { showSlotMenu(index); true }
+        }
+        val darker = Color.rgb(
+            (Color.red(color) * 0.62).toInt(),
+            (Color.green(color) * 0.62).toInt(),
+            (Color.blue(color) * 0.62).toInt()
+        )
+        card.addView(TextView(this).apply {
+            text = if (isAdd) "+" else avatarEmoji(slot!!)
+            textSize = if (isAdd) 30f else 27f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            if (isAdd) setTypeface(typeface, Typeface.BOLD)
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(color, darker)
+            ).apply {
+                shape = GradientDrawable.OVAL
+                setStroke(dp(2), Color.argb(160, 255, 255, 255))
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(58), dp(58))
+        })
+        card.addView(TextView(this).apply {
+            text = if (isAdd) "Tambah" else slot!!.name
+            textSize = 14f
+            gravity = Gravity.CENTER
+            maxLines = 1
+            setTextColor(Color.WHITE)
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(0, dp(9), 0, 0)
+        })
+        if (!isAdd) {
+            card.addView(TextView(this).apply {
+                text = "⋮"
+                textSize = 20f
+                gravity = Gravity.END
+                setTextColor(Color.argb(220, 255, 255, 255))
+                setPadding(dp(10), 0, dp(10), 0)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+                isClickable = true
+                setOnClickListener { showSlotMenu(index) }
+            })
+        }
+        card.addView(TextView(this).apply {
+            text = when {
+                isAdd -> "akun baru"
+                slot!!.proxy.isNotBlank() && slot.note.isNotBlank() -> "🌐 ${slot.note}"
+                slot.proxy.isNotBlank() -> "🌐 proxy"
+                else -> slot.note
+            }
+            textSize = 11f
+            gravity = Gravity.CENTER
+            maxLines = 1
+            setTextColor(Color.argb(200, 255, 255, 255))
+        })
+        return card
+    }
+
+    private fun checkPublicIp() {
+        ipResult.text = "IP publik: mengecek…"
+        Thread {
+            val result = try {
+                val conn = java.net.URL("https://ipapi.co/json/")
+                    .openConnection() as java.net.HttpURLConnection
+                conn.connectTimeout = 8000
+                conn.readTimeout = 8000
+                conn.setRequestProperty("User-Agent", "MultiSlotMuse/1.7")
+                val body = conn.inputStream.bufferedReader().readText()
+                val json = org.json.JSONObject(body)
+                val ip = json.optString("ip", "?")
+                val city = json.optString("city", "")
+                val country = json.optString("country_name", "")
+                "IP publik: $ip" +
+                    if (country.isNotBlank()) "\n$city, $country" else ""
+            } catch (e: Exception) {
+                try {
+                    val conn = java.net.URL("https://api.ipify.org")
+                        .openConnection() as java.net.HttpURLConnection
+                    conn.connectTimeout = 8000
+                    conn.readTimeout = 8000
+                    "IP publik: " + conn.inputStream.bufferedReader().readText().trim()
+                } catch (e2: Exception) {
+                    "IP publik: gagal cek (koneksi?)"
+                }
+            }
+            runOnUiThread { ipResult.text = result }
+        }.start()
+    }
+
+    private fun refreshHomeGrid() {
+        if (!::homeGrid.isInitialized) return
+        homeCount.text = "${slots.size} akun tersimpan · ketuk buat masuk"
+        val query = if (::homeSearch.isInitialized)
+            homeSearch.text.toString().trim().lowercase() else ""
+        val visible = slots.withIndex().filter { (_, slot) ->
+            query.isEmpty() || slot.name.lowercase().contains(query) ||
+                slot.note.lowercase().contains(query)
+        }
+        homeGrid.removeAllViews()
+        val cells: List<Pair<Slot?, Int>> =
+            visible.map { it.value to it.index } + (null to -1)
+        cells.chunked(3).forEach { rowCells ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(12) }
+            }
+            rowCells.forEach { (slot, index) -> row.addView(homeCard(slot, index)) }
+            repeat(3 - rowCells.size) {
+                row.addView(View(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+                    ).apply { marginEnd = dp(6); marginStart = dp(6) }
+                })
+            }
+            homeGrid.addView(row)
+        }
     }
 
     // ---------- slots / WebViews ----------
@@ -494,16 +827,31 @@ class MainActivity : Activity() {
         slot.webView = null
     }
 
-    private fun switchSlot(index: Int, force: Boolean = false) {
+    private fun switchSlot(
+        index: Int,
+        force: Boolean = false,
+        initialUrl: String? = null
+    ) {
         if (!multiProfileSupported) return
-        if (index == activeIndex && !force) return
+        atHome = false
+        if (::homeOverlay.isInitialized) homeOverlay.visibility = View.GONE
+        if (index == activeIndex && !force && activeWebView() != null) {
+            activeWebView()?.visibility = View.VISIBLE
+            return
+        }
         if (index != activeIndex) releaseWebView(activeSlot())
         activeIndex = index
-        ensureSlotWebView(index).apply {
-            visibility = View.VISIBLE
-            onResume()
-        }
         updateActiveUi()
+        // Proxy first, page load second, so the slot never loads on
+        // the wrong connection.
+        applyProxy(slots[index]) {
+            if (atHome || activeIndex != index) return@applyProxy
+            ensureSlotWebView(index).apply {
+                visibility = View.VISIBLE
+                onResume()
+                if (initialUrl != null) loadUrl(initialUrl)
+            }
+        }
     }
 
     private fun showSlotMenu(index: Int) {
@@ -512,6 +860,9 @@ class MainActivity : Activity() {
             "Ganti nama",
             "Ganti warna",
             "Catatan",
+            if (slot.proxy.isBlank()) "Proxy slot ini: normal"
+            else "Proxy slot ini: ${slot.proxy}",
+            "Buka shifter.io/web-proxy",
             "Geser ke kiri",
             "Geser ke kanan",
             "Hapus data slot ini",
@@ -524,10 +875,12 @@ class MainActivity : Activity() {
                     0 -> renameSlot(index)
                     1 -> pickSlotColor(index)
                     2 -> editSlotNote(index)
-                    3 -> moveSlot(index, -1)
-                    4 -> moveSlot(index, +1)
-                    5 -> confirmDeleteSlot(index)
-                    6 -> confirmRemoveSlot(index)
+                    3 -> editSlotProxy(index)
+                    4 -> confirmOpenShifter(index)
+                    5 -> moveSlot(index, -1)
+                    6 -> moveSlot(index, +1)
+                    7 -> confirmDeleteSlot(index)
+                    8 -> confirmRemoveSlot(index)
                 }
             }
             .setNegativeButton("Batal", null)
@@ -670,14 +1023,133 @@ class MainActivity : Activity() {
         metaPrefs().edit()
             .remove("color_${slot.profileName}")
             .remove("note_${slot.profileName}")
+            .remove("proxy_${slot.profileName}")
             .apply()
         slots.removeAt(index)
         if (activeIndex > index) activeIndex--
         activeIndex = activeIndex.coerceIn(0, slots.lastIndex)
         saveProfiles()
-        ensureSlotWebView(activeIndex).visibility = View.VISIBLE
+        if (!atHome) ensureSlotWebView(activeIndex).visibility = View.VISIBLE
         updateActiveUi()
         toast("${slot.name} dihapus — sisa ${slots.size} slot")
+    }
+
+    // ---------- shifter shortcut (v1.6) ----------
+
+    private fun confirmOpenShifter(index: Int) {
+        val slot = slots[index]
+        AlertDialog.Builder(this)
+            .setTitle("Buka shifter.io di ${slot.name}?")
+            .setMessage(
+                "Situsnya dibuka di dalam slot ini, cuma buat membuka " +
+                    "situs.\n\nJANGAN login Muse atau akun apa pun lewat " +
+                    "halaman proxy pihak ketiga itu — password dan sesi " +
+                    "login bisa lewat server mereka."
+            )
+            .setNegativeButton("Batal", null)
+            .setPositiveButton("Buka situs") { _, _ ->
+                menuHostOnce = "shifter.io"
+                switchSlot(
+                    index,
+                    force = true,
+                    initialUrl = "https://shifter.io/web-proxy"
+                )
+            }
+            .show()
+    }
+
+    // ---------- per-slot proxy (v1.4) ----------
+
+    private fun proxySupported(): Boolean =
+        WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)
+
+    /** Normalise "host:port" / "scheme://host:port"; null if invalid. */
+    private fun normaliseProxy(raw: String): String? {
+        var v = raw.trim()
+        if (v.isEmpty()) return ""
+        if (!v.contains("://")) v = "http://$v"
+        val uri = try { Uri.parse(v) } catch (e: Exception) { return null }
+        val scheme = uri.scheme?.lowercase()
+        if (scheme !in listOf("http", "https", "socks5")) return null
+        val host = uri.host ?: return null
+        val port = uri.port
+        if (port !in 1..65535) return null
+        // Credentials in the URL are refused: passwords are never stored.
+        if (uri.userInfo != null) return null
+        return "$scheme://$host:$port"
+    }
+
+    private fun applyProxy(slot: Slot, then: () -> Unit) {
+        if (!proxySupported()) {
+            if (slot.proxy.isNotBlank()) {
+                toast("WebView HP ini tidak mendukung proxy — ${slot.name} jalan normal")
+            }
+            then()
+            return
+        }
+        val controller = ProxyController.getInstance()
+        if (slot.proxy.isBlank()) {
+            controller.clearProxyOverride({ it.run() }) { then() }
+        } else {
+            val config = ProxyConfig.Builder()
+                .addProxyRule(slot.proxy)
+                .build()
+            controller.setProxyOverride(config, { it.run() }) {
+                toast("${slot.name} lewat proxy ${slot.proxy}")
+                then()
+            }
+        }
+    }
+
+    private fun clearProxy() {
+        if (proxySupported()) {
+            ProxyController.getInstance().clearProxyOverride({ it.run() }) {}
+        }
+    }
+
+    private fun editSlotProxy(index: Int) {
+        val slot = slots[index]
+        val input = EditText(this).apply {
+            setText(slot.proxy)
+            setSelection(text.length)
+            setSingleLine(true)
+            hint = "host:port atau socks5://host:port"
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Proxy ${slot.name}")
+            .setMessage(
+                "Kosongkan buat koneksi normal. Contoh: 1.2.3.4:8080 " +
+                    "atau socks5://1.2.3.4:1080.\n\n" +
+                    "Pakai proxy milik pengguna sendiri, jangan proxy publik " +
+                    "gratisan (bisa menyadap login). Password proxy tidak " +
+                    "disimpan; kalau proxy minta login, aplikasi akan " +
+                    "menanyakannya saat itu juga."
+            )
+            .setView(input)
+            .setNegativeButton("Batal", null)
+            .setNeutralButton("Hapus proxy") { _, _ ->
+                slot.proxy = ""
+                metaPrefs().edit().remove("proxy_${slot.profileName}").apply()
+                updateActiveUi()
+                toast("${slot.name}: koneksi normal")
+            }
+            .setPositiveButton("Simpan") { _, _ ->
+                val normalised = normaliseProxy(input.text.toString())
+                if (normalised == null) {
+                    toast("Format proxy tidak valid — tidak disimpan")
+                } else {
+                    slot.proxy = normalised
+                    metaPrefs().edit()
+                        .putString("proxy_${slot.profileName}", normalised)
+                        .apply()
+                    updateActiveUi()
+                    toast(
+                        if (normalised.isBlank()) "${slot.name}: koneksi normal"
+                        else "${slot.name}: proxy $normalised"
+                    )
+                }
+            }
+            .show()
     }
 
     // ---------- settings ----------
@@ -796,7 +1268,7 @@ class MainActivity : Activity() {
             .setTitle("Nyalakan kunci aplikasi?")
             .setMessage(
                 "Aplikasi akan terkunci saat dibuka dan setelah lebih dari " +
-                    "1 menit di background. Buka kunci pakai PIN yang bosku " +
+                    "1 menit di background. Buka kunci pakai PIN yang pengguna " +
                     "buat, atau biometrik perangkat bila tersedia.\n\n" +
                     "PERINGATAN: kalau PIN lupa, satu-satunya jalan adalah " +
                     "hapus data aplikasi — semua sesi login slot akan hilang."
@@ -1018,6 +1490,10 @@ class MainActivity : Activity() {
                     host == it || host.endsWith(".$it")
                 }
                 if (allowed) return false
+                if (host == menuHostOnce) {
+                    menuHostOnce = null
+                    return false
+                }
                 // Unknown HTTPS host: ask, so an unknown domain is a
                 // visible choice, never silently trusted. Show only
                 // scheme/host/path — never the query, which can carry
@@ -1038,6 +1514,42 @@ class MainActivity : Activity() {
             // intent:, mailto:, tel:, etc. go to the system.
             openExternal(uri.toString())
             return true
+        }
+
+        override fun onReceivedHttpAuthRequest(
+            view: WebView,
+            handler: android.webkit.HttpAuthHandler,
+            host: String,
+            realm: String
+        ) {
+            // Proxy (or site) asks for login: ask pengguna now, store nothing.
+            val userInput = EditText(this@MainActivity).apply {
+                hint = "Username"
+                setSingleLine(true)
+            }
+            val passInput = EditText(this@MainActivity).apply {
+                hint = "Password (tidak disimpan)"
+                setSingleLine(true)
+                inputType = InputType.TYPE_CLASS_TEXT or
+                    InputType.TYPE_TEXT_VARIATION_PASSWORD
+            }
+            val box = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(userInput)
+                addView(passInput)
+            }
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle("Login diminta: $host")
+                .setView(box)
+                .setNegativeButton("Batal") { _, _ -> handler.cancel() }
+                .setPositiveButton("Masuk") { _, _ ->
+                    handler.proceed(
+                        userInput.text.toString(),
+                        passInput.text.toString()
+                    )
+                }
+                .setOnCancelListener { handler.cancel() }
+                .show()
         }
 
         override fun onReceivedSslError(
@@ -1152,8 +1664,10 @@ class MainActivity : Activity() {
     override fun onBackPressed() {
         if (locked) return
         val wv = activeWebView()
-        if (wv != null && wv.canGoBack()) {
+        if (!atHome && wv != null && wv.canGoBack()) {
             wv.goBack()
+        } else if (!atHome) {
+            showHome()
         } else {
             super.onBackPressed()
         }
